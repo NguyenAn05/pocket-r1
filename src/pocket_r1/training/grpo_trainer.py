@@ -78,58 +78,89 @@ def _sample_decision_spot(
     ev_calc: EVCalculator,
     spot_seed: int,
     ev_rollouts: int,
+    require_postflop: bool = False,
 ) -> dict[str, Any]:
-    """Play a partial hand to a realistic decision point and precompute its 6-action EV table."""
-    rng = make_rng(spot_seed)
-    opp_name = league.sample_opponent_name()
-    opp_bot = league.build_bot(opp_name, seed=spot_seed + 1, equity_samples=24)
-    hero_guide = league.build_bot("tag", seed=spot_seed + 2, equity_samples=24)
+    """Play a partial hand to a realistic decision point and precompute its 6-action EV table.
 
-    env = HeadsUpNLHEEnv(starting_stack_bb=100.0)
-    hand_id = f"grpo_spot_{spot_seed}"
-    obs = env.reset(seed=spot_seed, hand_id=hand_id)
-    hero_seat = spot_seed % 2
-    target_decision = rng.randint(0, 3)
-    hero_dec_seen = 0
+    When `require_postflop=True`, retries up to 12 hands so GRPO trains heavily on
+    Flop/Turn/River spots (where big pots are won/lost) rather than collapsing to Preflop.
+    """
+    opp_name = league.sample_opponent_name()
+    max_attempts = 12 if require_postflop else 1
 
     chosen_env: HeadsUpNLHEEnv | None = None
     chosen_obs: Observation | None = None
+    chosen_opp_bot: Any = None
+    chosen_hero_seat = spot_seed % 2
+    chosen_hand_id = f"grpo_spot_{spot_seed}"
+    chosen_seed = spot_seed
 
-    while not env.is_terminal:
-        assert obs is not None
-        if obs.seat == hero_seat:
-            if hero_dec_seen == target_decision:
-                chosen_env = env.clone()
-                chosen_obs = obs
-                break
-            hero_dec_seen += 1
-            act = hero_guide.act(obs).action
-        else:
-            act = opp_bot.act(obs).action
-        obs, _, _, _ = env.step(act)
+    for attempt in range(max_attempts):
+        cur_seed = spot_seed + attempt * 997
+        rng = make_rng(cur_seed)
+        opp_bot = league.build_bot(opp_name, seed=cur_seed + 1, equity_samples=24)
+        # Use calling_station on Preflop when seeking postflop spots so hands reach Flop/Turn/River
+        guide_type = "calling_station" if require_postflop else "tag"
+        hero_guide = league.build_bot(guide_type, seed=cur_seed + 2, equity_samples=24)
+
+        env = HeadsUpNLHEEnv(starting_stack_bb=100.0)
+        hand_id = f"grpo_spot_{cur_seed}"
+        obs = env.reset(seed=cur_seed, hand_id=hand_id)
+        hero_seat = cur_seed % 2
+        target_decision = rng.randint(1, 4) if require_postflop else rng.randint(0, 2)
+        hero_dec_seen = 0
+
+        cand_env: HeadsUpNLHEEnv | None = None
+        cand_obs: Observation | None = None
+
+        while not env.is_terminal:
+            assert obs is not None
+            if obs.seat == hero_seat:
+                is_postflop = obs.street.upper() in {"FLOP", "TURN", "RIVER"}
+                if (not require_postflop and hero_dec_seen == target_decision) or (
+                    require_postflop and is_postflop and hero_dec_seen >= target_decision
+                ):
+                    cand_env = env.clone()
+                    cand_obs = obs
+                    break
+                hero_dec_seen += 1
+                act = hero_guide.act(obs).action
+            else:
+                act = opp_bot.act(obs).action
+            obs, _, _, _ = env.step(act)
+
+        if cand_env is not None and cand_obs is not None:
+            chosen_env = cand_env
+            chosen_obs = cand_obs
+            chosen_opp_bot = opp_bot
+            chosen_hero_seat = hero_seat
+            chosen_hand_id = hand_id
+            chosen_seed = cur_seed
+            break
 
     if chosen_env is None or chosen_obs is None:
         # Fallback to first hero decision point of a fresh hand
+        chosen_opp_bot = league.build_bot(opp_name, seed=spot_seed + 1, equity_samples=24)
         env = HeadsUpNLHEEnv(starting_stack_bb=100.0)
-        obs = env.reset(seed=spot_seed + 77777, hand_id=hand_id)
-        while not env.is_terminal and obs is not None and obs.seat != hero_seat:
-            obs, _, _, _ = env.step(opp_bot.act(obs).action)
+        obs = env.reset(seed=spot_seed + 77777, hand_id=chosen_hand_id)
+        while not env.is_terminal and obs is not None and obs.seat != chosen_hero_seat:
+            obs, _, _, _ = env.step(chosen_opp_bot.act(obs).action)
         chosen_env = env.clone()
-        chosen_obs = env.get_observation(hero_seat)
+        chosen_obs = env.get_observation(chosen_hero_seat)
 
     # Precompute 6-action EV table ONCE -> O(1) lookup for all G rollouts!
     ev_table = ev_calc.compute_action_evs(
         env=chosen_env,
-        hero_seat=hero_seat,
-        opponent=opp_bot,
+        hero_seat=chosen_hero_seat,
+        opponent=chosen_opp_bot,
         n_rollouts=ev_rollouts,
-        seed=spot_seed + 17,
+        seed=chosen_seed + 17,
     )
     return {
-        "hand_id": hand_id,
+        "hand_id": chosen_hand_id,
         "opponent_name": opp_name,
-        "opponent_bot": opp_bot,
-        "hero_seat": hero_seat,
+        "opponent_bot": chosen_opp_bot,
+        "hero_seat": chosen_hero_seat,
         "env": chosen_env,
         "obs": chosen_obs,
         "ev_table": ev_table,
@@ -213,9 +244,17 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
     base_model.config.use_cache = True
     base_model = prepare_model_for_kbit_training(base_model, use_gradient_checkpointing=True)
 
+    has_ref_adapter = False
     if cfg.init_lora_dir and Path(cfg.init_lora_dir).exists():
-        print(f"Initializing GRPO actor from LoRA adapter: {cfg.init_lora_dir}")
-        model = PeftModel.from_pretrained(base_model, cfg.init_lora_dir, is_trainable=True)
+        print(f"Initializing GRPO actor from LoRA adapter: {cfg.init_lora_dir}", flush=True)
+        model = PeftModel.from_pretrained(
+            base_model, cfg.init_lora_dir, adapter_name="default", is_trainable=True
+        )
+        # Load a frozen copy of the exact init SFT LoRA as 'ref' so KL(pi_theta || pi_SFT) starts at 0.0!
+        model.load_adapter(cfg.init_lora_dir, adapter_name="ref", is_trainable=False)
+        model.set_adapter("default")
+        has_ref_adapter = True
+        print("Loaded frozen 'ref' SFT adapter for exact KL(pi_theta || pi_SFT).", flush=True)
     else:
         lora_cfg = LoraConfig(
             r=32,
@@ -256,6 +295,15 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
         lr=cfg.learning_rate,
         weight_decay=0.01,
     )
+    warmup_steps = max(1, int(0.05 * cfg.num_steps))
+
+    def _lr_lambda(cur_step: int) -> float:
+        if cur_step < warmup_steps:
+            return float(cur_step + 1) / float(warmup_steps)
+        progress = float(cur_step - warmup_steps) / float(max(1, cfg.num_steps - warmup_steps))
+        return max(0.10, 0.5 * (1.0 + math.cos(math.pi * min(1.0, progress))))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
 
     out_dir = Path(cfg.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -283,7 +331,11 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
 
         for p_idx in range(cfg.prompts_per_step):
             spot_seed = 1_200_000 + cfg.seed * 10_000 + step * 100 + p_idx
-            spot = _sample_decision_spot(league, ev_calc, spot_seed, cfg.ev_rollouts)
+            # 67% Postflop (Flop/Turn/River) + 33% Preflop for balanced big-pot RL training
+            require_postflop = (p_idx % 3) != 0
+            spot = _sample_decision_spot(
+                league, ev_calc, spot_seed, cfg.ev_rollouts, require_postflop=require_postflop
+            )
             obs: Observation = spot["obs"]
             prompt_text_plain = format_observation(obs)
             rendered = _render_prompt_text(tokenizer, obs)
@@ -360,11 +412,20 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
                     }
                 )
 
+            # Update PFSP league stats with realized mean EV on this spot
+            valid_evs = [
+                spot["ev_table"][p.action]
+                for p in parsed_list
+                if p.action is not None and p.action in spot["ev_table"]
+            ]
+            if valid_evs:
+                league.record_result(spot["opponent_name"], float(np.mean(valid_evs)))
+
             advantages = compute_group_advantages(group_rewards)
             if all(abs(a) < 1e-6 for a in advantages):
                 continue
 
-            # 4. Compute reference logprobs (base model with LoRA disabled) & GRPO policy gradient
+            # 4. Compute reference logprobs (frozen SFT 'ref' adapter!) & GRPO policy gradient
             model.train()
             model.gradient_checkpointing_enable()
             model.config.use_cache = False
@@ -379,11 +440,16 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
                 denom = valid_mask.sum().clamp(min=1.0)
 
                 with torch.no_grad():
-                    with model.disable_adapter():
+                    if has_ref_adapter:
+                        model.set_adapter("ref")
                         ref_lp = _completion_logprobs(seq, prompt_len)
+                        model.set_adapter("default")
+                    else:
+                        with model.disable_adapter():
+                            ref_lp = _completion_logprobs(seq, prompt_len)
 
                 cur_lp = _completion_logprobs(seq, prompt_len)
-                # Approximate KL(pi || ref) = exp(ref - cur) - (ref - cur) - 1 (Schulman unbiased est.)
+                # Approximate KL(pi || pi_SFT) = exp(ref - cur) - (ref - cur) - 1 (Schulman unbiased est.)
                 log_ratio = (ref_lp - cur_lp).clamp(-10.0, 10.0)
                 kl = (torch.exp(log_ratio) - log_ratio - 1.0) * valid_mask
                 kl_mean = kl.sum() / denom
@@ -396,15 +462,18 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
                 step_kls.append(float(kl_mean.item()))
                 n_updates += 1
 
+        cur_lr = float(scheduler.get_last_lr()[0])
         if n_updates > 0:
             torch.nn.utils.clip_grad_norm_(
                 [p for p in model.parameters() if p.requires_grad], 1.0
             )
             optimizer.step()
+        scheduler.step()
 
         mon = monitor.summary()
         log_row = {
             "step": step,
+            "lr": round(cur_lr, 8),
             "mean_reward": round(float(np.mean(step_rewards)) if step_rewards else 0.0, 4),
             "mean_ev_reward": round(float(np.mean(step_ev_rewards)) if step_ev_rewards else 0.0, 4),
             "mean_prm_reward": round(float(np.mean(step_prm_rewards)) if step_prm_rewards else 0.0, 4),
@@ -418,12 +487,17 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
 
         elapsed_step = time.perf_counter() - t_step
         print(
-            f"[GRPO Step {step}/{cfg.num_steps} | {elapsed_step:.1f}s] "
+            f"[GRPO Step {step}/{cfg.num_steps} | {elapsed_step:.1f}s | lr={cur_lr:.2e}] "
             f"R={log_row['mean_reward']:+.3f} (EV={log_row['mean_ev_reward']:+.3f}, "
-            f"PRM={log_row['mean_prm_reward']:.3f}) | KL={log_row['mean_kl']:.4f} | "
+            f"PRM={log_row['mean_prm_reward']:+.3f}) | KL={log_row['mean_kl']:.4f} | "
             f"corr={log_row['corr_ev_prm']:+.3f} | FP={log_row['false_positive_rate']:.3f}",
             flush=True,
         )
+
+    # Remove frozen 'ref' adapter before saving so output_dir is a clean single-adapter LoRA
+    if has_ref_adapter:
+        model.set_adapter("default")
+        model.delete_adapter("ref")
 
     # Save trained GRPO LoRA adapter + Co-evolution artifacts (mined FPs & RFT candidates)
     model.save_pretrained(str(out_dir))

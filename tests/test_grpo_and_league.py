@@ -80,3 +80,17 @@ def test_grpo_advantages_and_coevolution_mining() -> None:
 
     cfg = GRPOTrainConfig.from_yaml("configs/rl/exp4_grpo_hybrid.yaml")
     assert cfg.reward_mode == "hybrid" and cfg.alpha_ev == 0.6 and cfg.beta_prm == 0.3
+
+
+def test_postflop_spot_sampler_reaches_postflop() -> None:
+    from pocket_r1.training.grpo_trainer import _sample_decision_spot
+    from pocket_r1.verifiers.ev_calculator import EVCalculator
+
+    lm = LeagueManager(include_gto=False, seed=42)
+    ev_calc = EVCalculator(default_rollouts=4, rollout_equity_samples=8)
+    postflop_hits = 0
+    for i in range(6):
+        spot = _sample_decision_spot(lm, ev_calc, spot_seed=5000 + i, ev_rollouts=4, require_postflop=True)
+        if spot["obs"].street.upper() in {"FLOP", "TURN", "RIVER"}:
+            postflop_hits += 1
+    assert postflop_hits >= 5

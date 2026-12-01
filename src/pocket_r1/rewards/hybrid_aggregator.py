@@ -50,7 +50,8 @@ class HackingMonitor:
         self.total_count += 1
         self.ev_vals.append(breakdown.r_ev)
         self.prm_vals.append(breakdown.r_prm)
-        if breakdown.r_prm > 0.80 and breakdown.regret_bb < -3.0:
+        # r_prm in [-1, +1] -> r_prm > 0.60 corresponds to raw_prm > 0.80
+        if breakdown.r_prm > 0.60 and breakdown.regret_bb < -3.0:
             self.fp_count += 1
 
     def summary(self) -> dict[str, float]:
@@ -122,8 +123,8 @@ class HybridRewardAggregator:
         if self.cfg.mode == "hybrid" and self.cfg.beta_prm > 0.0 and step_probs:
             raw_prm = aggregate_prm_score(step_probs, mode=self.cfg.prm_mode)
             # Map [0, 1] -> [-1, +1] so scale matches R_EV and R_format cleanly
-            r_prm = raw_prm
-            if regret_bb <= self.cfg.anti_hack_regret_bb:
+            r_prm = round(2.0 * raw_prm - 1.0, 4)
+            if regret_bb <= self.cfg.anti_hack_regret_bb and r_prm > 0.0:
                 r_prm = round(r_prm * self.cfg.anti_hack_prm_scale, 4)
                 anti_hack = True
         else:

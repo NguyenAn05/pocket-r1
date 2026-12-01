@@ -1,0 +1,23 @@
+# Exp 4 v2: Clean Dual-GPU GRPO Hybrid (Fixed SFT-ref KL, Regret-based EV, [-1,+1] PRM, 67% Postflop, Cosine LR)
+experiment_name: exp4_grpo_v2
+reward_mode: hybrid
+base_model: Qwen/Qwen3-4B
+init_lora_dir: /kaggle/input/pocket-r1-exp1b-lora
+prm_model_dir: /kaggle/input/pocket-r1-deberta-prm-v1
+output_dir: outputs/exp4_grpo_v2_lora
+alpha_ev: 0.60
+beta_prm: 0.30
+gamma_format: 0.10
+prm_mode: min
+anti_hack_regret_bb: -5.0
+anti_hack_prm_scale: 0.25
+use_tier3_league: true
+group_size: 4
+num_steps: 80
+prompts_per_step: 6
+learning_rate: 1.5e-5
+kl_coef: 0.04
+temperature: 0.85
+max_new_tokens: 260
+ev_rollouts: 24
+seed: 3042

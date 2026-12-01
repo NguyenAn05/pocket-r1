@@ -12,21 +12,22 @@ def compute_relative_ev_reward(
     ev_table: dict[DiscreteAction, float],
     pot_bb: float,
 ) -> tuple[float, float]:
-    """Compute bounded Relative Action EV reward in [-1.0, +1.0] and EV regret in BB.
+    """Compute bounded Regret-based EV reward in [-1.0, +1.0] and EV regret in BB.
 
-    Using centered advantage (EV(a) - mean_EV) removes card-luck bias so folding 72o
-    correctly and value-betting AA correctly both earn positive R_EV.
+    Maps regret = EV(a) - max_a' EV(a') <= 0 via 2 * exp(regret / scale) - 1.
+    Unlike mean-centered EV, this is completely immune to catastrophic outliers
+    (e.g. suicidal ALL_IN / BET_150) dragging the mean down, so only near-optimal
+    actions receive high positive reward.
     """
     if not ev_table or chosen_action not in ev_table:
         return 0.0, 0.0
 
     chosen_ev = ev_table[chosen_action]
     max_ev = max(ev_table.values())
-    mean_ev = sum(ev_table.values()) / len(ev_table)
     regret_bb = chosen_ev - max_ev  # <= 0.0
 
     scale = max(2.0, 0.5 * pot_bb)
-    r_ev = math.tanh((chosen_ev - mean_ev) / scale)
+    r_ev = 2.0 * math.exp(regret_bb / scale) - 1.0
     return round(r_ev, 4), round(regret_bb, 4)
 
 

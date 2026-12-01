@@ -11,7 +11,7 @@ from pocket_r1.prm.data_corruptor import PRMSample
 
 def mine_false_positives(
     rollout_logs: list[dict[str, Any]],
-    prm_threshold: float = 0.75,
+    prm_threshold: float = 0.50,
     regret_threshold_bb: float = -3.0,
 ) -> list[PRMSample]:
     """Extract high-PRM / bad-EV trajectories to upgrade DeBERTa-v3 -> v(t+1)."""
