@@ -1,0 +1,76 @@
+{
+  "experiment": "exp4_grpo_v2",
+  "model": "Qwen/Qwen3-4B-exp4-grpo-v2",
+  "overall": {
+    "total_hands": 2000,
+    "total_decisions": 4933,
+    "bb_per_100": -189.5,
+    "bb_per_100_ci95": 85.28,
+    "format_validity_rate": 0.9686,
+    "illegal_action_rate": 0.0314,
+    "card_hallucination_rate": 0.0,
+    "step2_hand_eval_acc": 0.9406,
+    "pot_odds_accuracy": 0.9584,
+    "logic_action_consistency": 1.0,
+    "mean_response_tokens": 171.0,
+    "mean_ev_bb": null
+  },
+  "per_opponent": {
+    "calling_station": {
+      "total_hands": 500,
+      "total_decisions": 1742,
+      "bb_per_100": 84.1,
+      "bb_per_100_ci95": 116.64,
+      "format_validity_rate": 0.9937,
+      "illegal_action_rate": 0.0063,
+      "card_hallucination_rate": 0.0,
+      "step2_hand_eval_acc": 0.9334,
+      "pot_odds_accuracy": 0.9856,
+      "logic_action_consistency": 1.0,
+      "mean_response_tokens": 172.8,
+      "mean_ev_bb": null
+    },
+    "nit": {
+      "total_hands": 500,
+      "total_decisions": 704,
+      "bb_per_100": -124.9,
+      "bb_per_100_ci95": 123.37,
+      "format_validity_rate": 0.9716,
+      "illegal_action_rate": 0.0284,
+      "card_hallucination_rate": 0.0,
+      "step2_hand_eval_acc": 0.9574,
+      "pot_odds_accuracy": 0.9659,
+      "logic_action_consistency": 1.0,
+      "mean_response_tokens": 169.7,
+      "mean_ev_bb": null
+    },
+    "maniac": {
+      "total_hands": 500,
+      "total_decisions": 1256,
+      "bb_per_100": -426.0,
+      "bb_per_100_ci95": 200.59,
+      "format_validity_rate": 0.9331,
+      "illegal_action_rate": 0.0669,
+      "card_hallucination_rate": 0.0,
+      "step2_hand_eval_acc": 0.9315,
+      "pot_odds_accuracy": 0.9188,
+      "logic_action_consistency": 1.0,
+      "mean_response_tokens": 169.4,
+      "mean_ev_bb": null
+    },
+    "tag": {
+      "total_hands": 500,
+      "total_decisions": 1231,
+      "bb_per_100": -291.2,
+      "bb_per_100_ci95": 213.12,
+      "format_validity_rate": 0.9675,
+      "illegal_action_rate": 0.0325,
+      "card_hallucination_rate": 0.0,
+      "step2_hand_eval_acc": 0.9504,
+      "pot_odds_accuracy": 0.9561,
+      "logic_action_consistency": 1.0,
+      "mean_response_tokens": 171.1,
+      "mean_ev_bb": null
+    }
+  }
+}

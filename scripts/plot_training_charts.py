@@ -183,16 +183,23 @@ def plot_sft_curves(trainer_state_path: Path, out_path: Path) -> None:
     plt.close(fig)
 
 
-def plot_grpo_curves(exp4_path: Path, exp5_path: Path, out_path: Path) -> None:
+def plot_grpo_curves(
+    exp4_path: Path,
+    exp5_path: Path,
+    out_path: Path,
+    exp4_v2_path: Path | None = None,
+) -> None:
     exp4 = load_jsonl(exp4_path)
     exp5 = load_jsonl(exp5_path)
+    exp4_v2 = load_jsonl(exp4_v2_path) if (exp4_v2_path and exp4_v2_path.exists()) else None
 
     s4 = [r["step"] for r in exp4]
     s5 = [r["step"] for r in exp5]
+    s4v2 = [r["step"] for r in exp4_v2] if exp4_v2 else []
 
-    fig, axes = plt.subplots(2, 2, figsize=(15.5, 9.6), dpi=300)
+    fig, axes = plt.subplots(2, 2, figsize=(16.0, 10.0), dpi=300)
     fig.suptitle(
-        "Phase 4: Dual-GPU GRPO Training Dynamics — Exp 4 (Gen 1) vs. Exp 5 (Gen 2 Co-evolution)",
+        "Phase 4: Dual-GPU GRPO Dynamics — Legacy (Exp 4/5) vs. Clean Fixed GRPO v2",
         fontsize=14,
         fontweight="bold",
         y=0.995,
@@ -202,102 +209,104 @@ def plot_grpo_curves(exp4_path: Path, exp5_path: Path, out_path: Path) -> None:
     ax = axes[0, 0]
     r4 = [r["mean_reward"] for r in exp4]
     r5 = [r["mean_reward"] for r in exp5]
-    ax.plot(s4, r4, color="#2563EB", alpha=0.22, linewidth=1.1)
+    ax.plot(s4, r4, color="#94A3B8", alpha=0.20, linewidth=1.0)
     ax.plot(
         s4,
         moving_average(r4, 7),
-        color="#2563EB",
-        linewidth=2.4,
-        label=f"Exp 4 Gen 1 (MA-7, mean={np.mean(r4):.3f})",
+        color="#64748B",
+        linewidth=1.9,
+        linestyle="--",
+        label=f"Exp 4 Legacy (MA-7, mean={np.mean(r4):.3f})",
     )
-    ax.plot(s5, r5, color="#EA580C", alpha=0.22, linewidth=1.1)
+    ax.plot(s5, r5, color="#EA580C", alpha=0.18, linewidth=1.0)
     ax.plot(
         s5,
         moving_average(r5, 7),
         color="#EA580C",
-        linewidth=2.4,
-        label=f"Exp 5 Gen 2 (MA-7, mean={np.mean(r5):.3f})",
+        linewidth=1.9,
+        linestyle="--",
+        label=f"Exp 5 Legacy (MA-7, mean={np.mean(r5):.3f})",
     )
+    if exp4_v2:
+        r4v2 = [r["mean_reward"] for r in exp4_v2]
+        ax.plot(s4v2, r4v2, color="#059669", alpha=0.22, linewidth=1.1)
+        ax.plot(
+            s4v2,
+            moving_average(r4v2, 7),
+            color="#059669",
+            linewidth=2.6,
+            label=f"Exp 4 GRPO v2 Fixed (MA-7, mean={np.mean(r4v2):.3f})",
+        )
     ax.axhline(0.0, color="#94A3B8", linestyle=":", linewidth=1.1)
     ax.set_title("(a) Hybrid Total Reward (Raw + 7-Step Moving Avg)")
     ax.set_xlabel("GRPO Step")
     ax.set_ylabel("Mean Hybrid Reward")
-    ax.legend(loc="lower right")
+    ax.legend(loc="lower right", fontsize=8.8)
 
-    # Panel (b): EV Reward vs PRM Reward Decomposition (MA-7)
+    # Panel (b): Clean GRPO v2 Reward Decomposition (PRM vs EV + Cosine LR)
     ax = axes[0, 1]
-    ev4 = moving_average([r["mean_ev_reward"] for r in exp4], 7)
-    prm4 = moving_average([r["mean_prm_reward"] for r in exp4], 7)
-    ev5 = moving_average([r["mean_ev_reward"] for r in exp5], 7)
-    prm5 = moving_average([r["mean_prm_reward"] for r in exp5], 7)
+    if exp4_v2:
+        ev_v2 = moving_average([r["mean_ev_reward"] for r in exp4_v2], 7)
+        prm_v2 = moving_average([r["mean_prm_reward"] for r in exp4_v2], 7)
+        lr_v2 = [r.get("lr", 0.0) * 1e5 for r in exp4_v2]
+        l1 = ax.plot(s4v2, prm_v2, color="#059669", linewidth=2.4, label="GRPO v2 — PRM Reward [-1,+1] (MA-7)")
+        l2 = ax.plot(s4v2, ev_v2, color="#2563EB", linewidth=2.2, linestyle="--", label="GRPO v2 — Regret EV Reward (MA-7)")
+        ax.axhline(0.0, color="#94A3B8", linestyle=":", linewidth=1.1)
+        ax.set_xlabel("GRPO Step")
+        ax.set_ylabel("Component Reward ([-1, +1])")
+        ax.set_title("(b) GRPO v2 Reward Decomposition & Cosine LR Schedule")
+        ax2 = ax.twinx()
+        ax2.grid(False)
+        l3 = ax2.plot(s4v2, lr_v2, color="#7C3AED", linestyle=":", linewidth=2.0, label="Cosine LR (x1e-5)")
+        ax2.set_ylabel(r"Learning Rate ($\times 10^{-5}$)", color="#6D28D9")
+        lines = l1 + l2 + l3
+        ax.legend(lines, [ln.get_label() for ln in lines], loc="lower right", fontsize=8.6)
+    else:
+        ev4 = moving_average([r["mean_ev_reward"] for r in exp4], 7)
+        prm4 = moving_average([r["mean_prm_reward"] for r in exp4], 7)
+        ax.plot(s4, prm4, color="#2563EB", linewidth=2.2, label="Exp 4 — PRM Reward")
+        ax.plot(s4, ev4, color="#2563EB", linewidth=2.0, linestyle="--", label="Exp 4 — EV Reward")
+        ax.legend(loc="best", fontsize=8.8)
 
-    ax.plot(s4, prm4, color="#2563EB", linewidth=2.2, linestyle="-", label="Exp 4 — PRM Reward (DeBERTa v1)")
-    ax.plot(s4, ev4, color="#2563EB", linewidth=2.0, linestyle="--", label="Exp 4 — EV Reward (MC)")
-    ax.plot(s5, prm5, color="#EA580C", linewidth=2.2, linestyle="-", label="Exp 5 — PRM Reward (DeBERTa v2)")
-    ax.plot(s5, ev5, color="#EA580C", linewidth=2.0, linestyle="--", label="Exp 5 — EV Reward (MC)")
-    ax.axhline(0.0, color="#94A3B8", linestyle=":", linewidth=1.1)
-    ax.set_title("(b) Reward Decomposition: PRM vs. EV (7-Step MA)")
-    ax.set_xlabel("GRPO Step")
-    ax.set_ylabel("Component Reward")
-    ax.legend(loc="best", fontsize=8.8)
-
-    # Panel (c): KL Divergence & Policy Loss
+    # Panel (c): KL Divergence — Legacy (1.90 bug!) vs Clean GRPO v2 (0.00 -> 0.03!)
     ax = axes[1, 0]
     kl4 = [r["mean_kl"] for r in exp4]
     kl5 = [r["mean_kl"] for r in exp5]
-    loss4 = [r["loss"] for r in exp4]
-    loss5 = [r["loss"] for r in exp5]
-
-    l1 = ax.plot(s4, kl4, color="#0284C7", linewidth=2.1, label="Exp 4 — KL Divergence")
-    l2 = ax.plot(s5, kl5, color="#DC2626", linewidth=2.1, label="Exp 5 — KL Divergence")
+    ax.plot(s4, kl4, color="#94A3B8", linewidth=1.8, linestyle="--", label="Exp 4 Legacy KL (ref=Base Exp 0 ~1.90)")
+    ax.plot(s5, kl5, color="#EA580C", linewidth=1.8, linestyle="--", label="Exp 5 Legacy KL (ref=Base Exp 0 ~1.85)")
+    if exp4_v2:
+        kl_v2 = [r["mean_kl"] for r in exp4_v2]
+        ax.plot(s4v2, kl_v2, color="#059669", linewidth=2.6, label=f"GRPO v2 Fixed KL (ref=SFT: {kl_v2[0]:.4f} -> {kl_v2[-1]:.4f})")
     ax.set_xlabel("GRPO Step")
-    ax.set_ylabel("Mean KL Divergence vs. Ref", color="#0F172A")
-    ax.set_title("(c) KL Divergence & GRPO Surrogate Loss")
+    ax.set_ylabel("Mean KL Divergence vs. Reference")
+    ax.set_title("(c) KL Divergence Fix: Legacy Base-Ref (~1.90) vs. SFT-Ref (0.00 -> 0.03)")
+    ax.legend(loc="center right", fontsize=8.6)
 
-    ax2 = ax.twinx()
-    ax2.grid(False)
-    l3 = ax2.plot(
-        s4,
-        moving_average(loss4, 5),
-        color="#0284C7",
-        linestyle=":",
-        linewidth=1.8,
-        label="Exp 4 — Loss (MA-5)",
-    )
-    l4 = ax2.plot(
-        s5,
-        moving_average(loss5, 5),
-        color="#DC2626",
-        linestyle=":",
-        linewidth=1.8,
-        label="Exp 5 — Loss (MA-5)",
-    )
-    ax2.set_ylabel("GRPO Loss", color="#475569")
-    lines = l1 + l2 + l3 + l4
-    ax.legend(lines, [ln.get_label() for ln in lines], loc="upper right", fontsize=8.6)
-
-    # Panel (d): EV-PRM Correlation & False Positive Rate (Reward Hacking Indicator)
+    # Panel (d): EV-PRM Correlation & False Positive Rate
     ax = axes[1, 1]
     corr4 = [r["corr_ev_prm"] for r in exp4]
     corr5 = [r["corr_ev_prm"] for r in exp5]
-    fp4 = [r["false_positive_rate"] * 100.0 for r in exp4]
-    fp5 = [r["false_positive_rate"] * 100.0 for r in exp5]
-
-    c1 = ax.plot(s4, corr4, color="#059669", linewidth=2.2, label="Exp 4 — EV–PRM Corr")
-    c2 = ax.plot(s5, corr5, color="#7C3AED", linewidth=2.2, label="Exp 5 — EV–PRM Corr")
+    c_lines = []
+    c_lines += ax.plot(s4, corr4, color="#94A3B8", linewidth=1.8, linestyle="--", label="Exp 4 Legacy — EV-PRM Corr")
+    c_lines += ax.plot(s5, corr5, color="#EA580C", linewidth=1.8, linestyle="--", label="Exp 5 Legacy — EV-PRM Corr")
+    if exp4_v2:
+        corr_v2 = [r["corr_ev_prm"] for r in exp4_v2]
+        c_lines += ax.plot(s4v2, corr_v2, color="#059669", linewidth=2.5, label="GRPO v2 Fixed — EV-PRM Corr")
     ax.set_xlabel("GRPO Step")
     ax.set_ylabel("Pearson Correlation (EV vs. PRM)")
     ax.set_ylim(0.0, 1.05)
-    ax.set_title("(d) EV–PRM Alignment & Mined False Positive Rate")
+    ax.set_title("(d) EV-PRM Alignment & Mined False Positive Rate")
 
     ax2 = ax.twinx()
     ax2.grid(False)
-    f1 = ax2.plot(s4, fp4, color="#059669", linestyle="--", linewidth=1.7, alpha=0.85, label="Exp 4 — FP Rate (%)")
-    f2 = ax2.plot(s5, fp5, color="#7C3AED", linestyle="--", linewidth=1.7, alpha=0.85, label="Exp 5 — FP Rate (%)")
+    if exp4_v2:
+        fp_v2 = [r["false_positive_rate"] * 100.0 for r in exp4_v2]
+        c_lines += ax2.plot(s4v2, fp_v2, color="#059669", linestyle=":", linewidth=2.0, label="GRPO v2 — FP Rate (%)")
+    fp5 = [r["false_positive_rate"] * 100.0 for r in exp5]
+    c_lines += ax2.plot(s5, fp5, color="#EA580C", linestyle=":", linewidth=1.7, alpha=0.85, label="Exp 5 — FP Rate (%)")
     ax2.set_ylabel("False Positive Rate (%)")
     ax2.set_ylim(0.0, 30.0)
-    lines = c1 + c2 + f1 + f2
-    ax.legend(lines, [ln.get_label() for ln in lines], loc="upper right", fontsize=8.6)
+    ax.legend(c_lines, [ln.get_label() for ln in c_lines], loc="upper right", fontsize=8.4)
 
     fig.tight_layout(rect=[0, 0, 1, 0.97])
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -309,8 +318,9 @@ def plot_accuracy_and_bb100(reports_root: Path, out_path: Path) -> None:
     experiments = [
         ("exp0_baseline", "Exp 0\nBase"),
         ("exp1b_sft_fim", "Exp 1b\nSFT+FIM"),
-        ("exp4_grpo_hybrid", "Exp 4\nGRPO Gen 1"),
-        ("exp5_coevolution", "Exp 5\nCo-evol Gen 2"),
+        ("exp4_grpo_hybrid", "Exp 4\nGRPO v1"),
+        ("exp5_coevolution", "Exp 5\nCo-evol v1"),
+        ("exp4_grpo_v2", "Exp 4 v2\nClean GRPO"),
     ]
 
     loaded = []
@@ -421,6 +431,7 @@ def main() -> None:
         args.reports_root / "exp4_grpo_hybrid" / "grpo_metrics.jsonl",
         args.reports_root / "exp5_coevolution" / "grpo_metrics.jsonl",
         args.out_dir / "grpo_reward_curves.png",
+        exp4_v2_path=args.reports_root / "exp4_grpo_v2" / "grpo_metrics.jsonl",
     )
     plot_accuracy_and_bb100(
         args.reports_root,
