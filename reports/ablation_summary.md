@@ -7,3 +7,4 @@
 | `exp4_grpo_hybrid` | `Qwen/Qwen3-4B-exp4-grpo-hybrid` | 2000 | `-116.05 ± 105.39` | 99.6% | 0.37% | 95.1% | 98.0% | 100.0% | 171 |
 | `exp5_coevolution` | `Qwen/Qwen3-4B-exp5-coevolution` | 2000 | `-142.30 ± 46.65` | 99.9% | 0.09% | 93.8% | 74.3% | 100.0% | 172 |
 | `exp4_grpo_v2` | `Qwen/Qwen3-4B-exp4-grpo-v2` | 2000 | `-189.50 ± 85.28` | 96.9% | 3.14% | 94.1% | 95.8% | 100.0% | 171 |
+| `exp5_coevolution_v2` | `Qwen/Qwen3-4B-exp5-coevolution-v2` | 2000 | `-238.20 ± 123.43` | 98.8% | 1.17% | 44.8% | 97.7% | 100.0% | 167 |
