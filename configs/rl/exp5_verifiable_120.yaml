@@ -1,0 +1,24 @@
+# Exp 5 v3: Neuro-Symbolic Verifiable GRPO (120 steps, Deterministic Step 1-3 Lock + DeBERTa PRM + Regret EV + Exact SFT-ref KL)
+experiment_name: exp5_verifiable_120
+reward_mode: hybrid
+base_model: Qwen/Qwen3-4B
+init_lora_dir: /kaggle/input/pocket-r1-exp1b-lora
+prm_model_dir: /kaggle/input/pocket-r1-deberta-prm-v1
+output_dir: outputs/exp5_verifiable_120_lora
+alpha_ev: 0.60
+beta_prm: 0.30
+gamma_format: 0.10
+prm_mode: min
+use_deterministic_step_lock: true
+anti_hack_regret_bb: -5.0
+anti_hack_prm_scale: 0.25
+use_tier3_league: true
+group_size: 4
+num_steps: 120
+prompts_per_step: 4
+learning_rate: 1.5e-5
+kl_coef: 0.035
+temperature: 0.85
+max_new_tokens: 260
+ev_rollouts: 20
+seed: 5042

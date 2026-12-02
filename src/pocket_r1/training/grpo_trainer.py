@@ -26,6 +26,7 @@ from pocket_r1.training.coevolution import (
 )
 from pocket_r1.utils.seeding import make_rng
 from pocket_r1.verifiers.ev_calculator import EVCalculator
+from pocket_r1.verifiers.step_verifier import verify_cot_steps
 
 
 @dataclass
@@ -40,6 +41,7 @@ class GRPOTrainConfig:
     beta_prm: float = 0.3
     gamma_format: float = 0.1
     prm_mode: str = "geom_mean"
+    use_deterministic_step_lock: bool = True
     anti_hack_regret_bb: float = -5.0
     anti_hack_prm_scale: float = 0.25
     use_tier3_league: bool = False
@@ -326,6 +328,8 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
         step_ev_rewards: list[float] = []
         step_prm_rewards: list[float] = []
         step_kls: list[float] = []
+        step_det_step2: list[float] = []
+        step_det_step3: list[float] = []
         step_loss_val = 0.0
         n_updates = 0
 
@@ -373,7 +377,7 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
                     actions=[p.action.value if p.action else "INVALID" for p in parsed_list],
                 )
 
-            # 3. Compute Hybrid Rewards
+            # 3. Compute Hybrid Rewards (with Neuro-Symbolic Deterministic Lock on Steps 1-3)
             group_rewards: list[float] = []
             for i, parsed in enumerate(parsed_list):
                 outcome_bb = None
@@ -381,7 +385,22 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
                     outcome_bb = _simulate_single_outcome(
                         spot["env"], spot["hero_seat"], parsed.action, spot["opponent_bot"], spot_seed + i
                     )
-                step_probs = prm_results[i].step_probs if prm_results is not None else None
+                step_probs = list(prm_results[i].step_probs) if prm_results is not None else None
+                if (
+                    cfg.use_deterministic_step_lock
+                    and parsed.action is not None
+                    and len(parsed.steps) == 5
+                ):
+                    det = verify_cot_steps(obs, parsed.steps, parsed.action, equity_samples=16)
+                    step_det_step2.append(1.0 if det.step2_hand_eval_ok else 0.0)
+                    step_det_step3.append(1.0 if det.step3_pot_odds_ok else 0.0)
+                    if step_probs is not None and len(step_probs) == 6:
+                        # Lock Steps 1-3 to exact symbolic ground truth; keep DeBERTa for Steps 4-5 & Action
+                        step_probs[0] = 1.0 if det.step1_card_exact else 0.0
+                        step_probs[1] = 1.0 if det.step2_hand_eval_ok else 0.0
+                        step_probs[2] = 1.0 if det.step3_pot_odds_ok else 0.0
+                        if not det.logic_action_consistent:
+                            step_probs[5] = 0.0
                 bd = reward_agg.score(
                     parsed=parsed,
                     pot_bb=obs.pot_bb,
@@ -478,6 +497,8 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
             "mean_ev_reward": round(float(np.mean(step_ev_rewards)) if step_ev_rewards else 0.0, 4),
             "mean_prm_reward": round(float(np.mean(step_prm_rewards)) if step_prm_rewards else 0.0, 4),
             "mean_kl": round(float(np.mean(step_kls)) if step_kls else 0.0, 4),
+            "det_step2_acc": round(float(np.mean(step_det_step2)) if step_det_step2 else 0.0, 4),
+            "det_step3_acc": round(float(np.mean(step_det_step3)) if step_det_step3 else 0.0, 4),
             "loss": round(step_loss_val, 4),
             "corr_ev_prm": mon["corr_ev_prm"],
             "false_positive_rate": mon["false_positive_rate"],
@@ -489,8 +510,9 @@ def train_grpo_model(cfg: GRPOTrainConfig) -> Path:
         print(
             f"[GRPO Step {step}/{cfg.num_steps} | {elapsed_step:.1f}s | lr={cur_lr:.2e}] "
             f"R={log_row['mean_reward']:+.3f} (EV={log_row['mean_ev_reward']:+.3f}, "
-            f"PRM={log_row['mean_prm_reward']:+.3f}) | KL={log_row['mean_kl']:.4f} | "
-            f"corr={log_row['corr_ev_prm']:+.3f} | FP={log_row['false_positive_rate']:.3f}",
+            f"PRM={log_row['mean_prm_reward']:+.3f}) | S2={log_row['det_step2_acc']:.2f} "
+            f"S3={log_row['det_step3_acc']:.2f} | KL={log_row['mean_kl']:.4f} | "
+            f"FP={log_row['false_positive_rate']:.3f}",
             flush=True,
         )
 
