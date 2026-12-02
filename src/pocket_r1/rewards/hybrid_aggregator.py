@@ -90,10 +90,10 @@ class HybridRewardAggregator:
             hard_max_tokens=self.cfg.hard_max_tokens,
         )
 
-        # Hard Format Gate: illegal action or broken tags -> zero PRM bonus & negative EV
+        # Hard Format Gate: illegal action or broken tags -> strictly worst possible reward (-1.0)
         if hard_failed or parsed.action is None:
             r_ev = -1.0
-            r_prm = 0.0
+            r_prm = -1.0
             total = (
                 self.cfg.alpha_ev * r_ev
                 + self.cfg.beta_prm * r_prm
