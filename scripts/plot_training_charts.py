@@ -317,7 +317,7 @@ def plot_accuracy_and_bb100(reports_root: Path, out_path: Path) -> None:
         ("exp5_coevolution", "Exp 5\nCo-evol v1"),
         ("exp4_grpo_v2", "Exp 4 v2\nClean GRPO"),
         ("exp5_coevolution_v2", "Exp 5 v2\nCo-evol v2"),
-        ("exp5_verifiable_120", "Exp 5 v3\nNeuroSym 120"),
+        ("exp5_verifiable_120_rp115", "Exp 5 v3\nNeuroSym 120"),
     ]
 
     loaded = []
