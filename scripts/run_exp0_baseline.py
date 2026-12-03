@@ -29,6 +29,7 @@ def main() -> None:
     parser.add_argument("--pairs", type=int, default=None, help="Limit pairs per opponent")
     parser.add_argument("--workers", type=int, default=None, help="Concurrent worker threads")
     parser.add_argument("--no-ev", action="store_true", help="Skip Monte Carlo EV calculation")
+    parser.add_argument("--repetition-penalty", type=float, default=None, help="vLLM repetition_penalty (e.g. 1.15)")
     parser.add_argument("--output-dir", type=str, default=None)
     parser.add_argument("--experiment-name", type=str, default=None)
     args = parser.parse_args()
@@ -52,6 +53,11 @@ def main() -> None:
             api_key_env=slm_cfg.get("api_key_env", "OPENAI_API_KEY"),
             temperature=slm_cfg.get("temperature", 0.0),
             max_tokens=slm_cfg.get("max_tokens", 512),
+            repetition_penalty=(
+                args.repetition_penalty
+                if args.repetition_penalty is not None
+                else float(slm_cfg.get("repetition_penalty", 1.0))
+            ),
             few_shot=slm_cfg.get("few_shot", True),
             enable_thinking=slm_cfg.get("enable_thinking", False),
         )

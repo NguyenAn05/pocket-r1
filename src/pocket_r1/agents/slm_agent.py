@@ -28,6 +28,7 @@ class SLMAgent(BaseAgent):
         api_key_env: str = "OPENAI_API_KEY",
         temperature: float = 0.0,
         max_tokens: int = 512,
+        repetition_penalty: float = 1.0,
         few_shot: bool = False,
         enable_thinking: bool = False,
         timeout: float = 120.0,
@@ -38,6 +39,7 @@ class SLMAgent(BaseAgent):
         self.model_name = model_name
         self.temperature = temperature
         self.max_tokens = max_tokens
+        self.repetition_penalty = repetition_penalty
         self.few_shot = few_shot
         self.enable_thinking = enable_thinking
         resolved_key = api_key or os.environ.get(api_key_env, "EMPTY")
@@ -52,8 +54,13 @@ class SLMAgent(BaseAgent):
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
         }
+        extra_body: dict = {}
         if not self.enable_thinking and "qwen3" in self.model_name.lower():
-            kwargs["extra_body"] = {"chat_template_kwargs": {"enable_thinking": False}}
+            extra_body["chat_template_kwargs"] = {"enable_thinking": False}
+        if self.repetition_penalty != 1.0:
+            extra_body["repetition_penalty"] = self.repetition_penalty
+        if extra_body:
+            kwargs["extra_body"] = extra_body
         completion = self.client.chat.completions.create(**kwargs)
         raw_text = completion.choices[0].message.content or ""
         parsed = parse_poker_cot(raw_text, legal_actions=obs.legal_actions)
