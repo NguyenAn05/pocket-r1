@@ -1,0 +1,22 @@
+{
+  "experiment": "exp5_v3_vs_slumbot_300h",
+  "model": "Qwen/Qwen3-4B-exp5-verifiable-120-rp115",
+  "opponent": "Slumbot (Live Public CFR/GTO API, 200BB HU-NLHE)",
+  "total_hands": 300,
+  "session_total_chips": -42345,
+  "session_total_bb": -423.45,
+  "summary": {
+    "total_hands": 300,
+    "total_decisions": 1229,
+    "bb_per_100": -141.15,
+    "bb_per_100_ci95": 211.67,
+    "format_validity_rate": 1.0,
+    "illegal_action_rate": 0.0,
+    "card_hallucination_rate": 0.0,
+    "step2_hand_eval_acc": 0.9292,
+    "pot_odds_accuracy": 0.978,
+    "logic_action_consistency": 1.0,
+    "mean_response_tokens": 174.1,
+    "mean_ev_bb": null
+  }
+}
