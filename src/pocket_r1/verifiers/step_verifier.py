@@ -141,7 +141,8 @@ def _verify_step2(obs: Observation, step2: str) -> tuple[bool, dict[str, Any]]:
     outs_ok = True
     outs_matches = _OUTS_RE.findall(step2)
     if outs_matches and len(obs.board) in (3, 4):
-        stated_outs = int(outs_matches[0])
+        # Use the final stated outs count (handles combo draws listing component outs then total outs)
+        stated_outs = int(outs_matches[-1])
         # Allow draw outs OR draw outs + up to 6 overcard outs, tolerance +-1
         min_expected = max(0, draws["total_draw_outs"] - 1)
         max_expected = draws["total_draw_outs"] + 6 + 1

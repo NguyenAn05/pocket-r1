@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from pocket_r1.agents.rule_bots import create_bot
 from pocket_r1.env import DiscreteAction, HeadsUpNLHEEnv, LeducPokerEnv, Observation
+from pocket_r1.eval.hud_tracker import CANONICAL_BOT_HUDS
 from pocket_r1.prompts.parser import parse_poker_cot
 from pocket_r1.prompts.state_formatter import estimate_tokens, format_observation
 from pocket_r1.prompts.templates import SYSTEM_PROMPT
@@ -19,6 +20,11 @@ from pocket_r1.verifiers.card_math import (
     estimate_equity,
     evaluate_hand_category,
     preflop_hand_strength,
+)
+from pocket_r1.verifiers.game_theory import (
+    classify_board_texture,
+    compute_mdf,
+    detect_blockers,
 )
 from pocket_r1.verifiers.step_verifier import verify_cot_steps
 
@@ -70,8 +76,13 @@ _OPP_READ_TEMPLATES: dict[str, list[str]] = {
     ],
     "tag": [
         "Đối thủ chơi cân bằng theo lối Tight-Aggressive (TAG), range kết hợp cả value lẫn draw hợp lý.",
-        "Lịch sử hành động phản ánh đối thủ có kỷ luật về vị trí và kích cỡ cược; cần bám sát Pot Odds và equity.",
-        "Đối thủ cân bằng giữa value bet và semi-bluff; ưu tiên quyết định chuẩn toán học và kiểm soát pot.",
+        "Lịch sử hành động phản ánh đối thủ có kỷ luật về vị trí và kích cỡ cược; cần bám sát Pot Odds và MDF.",
+        "Đối thủ cân bằng giữa value bet và semi-bluff; ưu tiên quyết định chuẩn lý thuyết trò chơi và kiểm soát pot.",
+    ],
+    "gto_solver": [
+        "Đối thủ đánh cân bằng chuẩn GTO với dải bài phân cực (polarized) ở các vòng sau; cần tuân thủ ngưỡng phòng thủ MDF và tận dụng blocker.",
+        "Thế trận chuẩn lý thuyết trò chơi (GTO), đối thủ cân bằng tần suất value và bluff theo kích cỡ cược; tránh call quá rộng với bài yếu.",
+        "Range đối thủ có cấu trúc cân bằng theo vị trí và cấu trúc mặt bàn; ưu tiên tối ưu EV dài hạn theo nguyên lý GTO.",
     ],
 }
 
@@ -189,8 +200,9 @@ def synthesize_verified_cot(
         ]
     step2 = rng.choice(s2_templates)
 
-    # Step 3 (exact Pot Odds formula + Equity comparison)
+    # Step 3 (exact Pot Odds formula + Equity comparison + MDF when facing a bet)
     cmp_op = ">" if equity >= pot_odds else "<"
+    mdf = compute_mdf(obs.pot_bb, obs.to_call_bb)
     if obs.to_call_bb == 0.0:
         s3_templates = [
             f"3. Toán học: To Call = 0BB nên Pot Odds = 0.0%. Equity ước tính ~{equity * 100:.1f}% > 0.0%, có thể hành động không mất phí call.",
@@ -200,18 +212,27 @@ def synthesize_verified_cot(
         s3_templates = [
             (
                 f"3. Toán học: Pot Odds = {obs.to_call_bb:g} / ({obs.pot_bb:g} + {obs.to_call_bb:g}) "
-                f"= {pot_odds * 100:.1f}%. Equity ước tính ~{equity * 100:.1f}% {cmp_op} {pot_odds * 100:.1f}%."
+                f"= {pot_odds * 100:.1f}% (MDF ~{mdf * 100:.0f}%). Equity ước tính ~{equity * 100:.1f}% {cmp_op} {pot_odds * 100:.1f}%."
             ),
             (
                 f"3. Toán học: Cần call {obs.to_call_bb:g}BB vào tổng pot sau call {obs.pot_bb + obs.to_call_bb:g}BB "
-                f"→ Pot Odds = {pot_odds * 100:.1f}%. So sánh Equity ~{equity * 100:.1f}% {cmp_op} {pot_odds * 100:.1f}%."
+                f"→ Pot Odds = {pot_odds * 100:.1f}%, ngưỡng phòng thủ MDF ~{mdf * 100:.0f}%. So sánh Equity ~{equity * 100:.1f}% {cmp_op} {pot_odds * 100:.1f}%."
             ),
         ]
     step3 = rng.choice(s3_templates)
 
-    # Step 4 (opponent & context read)
+    # Step 4 (Board Texture + Blockers + HUD-grounded Opponent & Range Read)
+    texture = classify_board_texture(obs.board)
+    blocker_desc = detect_blockers(obs.hero_cards, obs.board)
     opp_reads = _OPP_READ_TEMPLATES.get(opponent_type, _OPP_READ_TEMPLATES["tag"])
-    step4 = f"4. Đọc vị: {rng.choice(opp_reads)}"
+    hud_note = ""
+    if obs.villain_stats:
+        vpip_pct = obs.villain_stats.get("vpip", 0.5) * 100
+        af_val = obs.villain_stats.get("af", 2.0)
+        ftb_pct = obs.villain_stats.get("fold_to_bet", 0.4) * 100
+        hud_note = f"HUD đối thủ (VPIP {vpip_pct:.0f}%, AF {af_val:.1f}, FoldToBet {ftb_pct:.0f}%): "
+    blocker_clause = f" ({blocker_desc})" if obs.board else ""
+    step4 = f"4. Đọc vị: Mặt bàn {texture}{blocker_clause}. {hud_note}{rng.choice(opp_reads)}"
 
     # Step 5 (grounded decision)
     step5 = f"5. Quyết định: {_choose_action_rationale(obs, action, equity, pot_odds, rng)}"
@@ -241,15 +262,25 @@ def synthesize_gym_dataset(
     base_seed: int = 700000,
     opponents: list[str] | None = None,
     equity_samples: int = 80,
+    multi_stack: bool = True,
+    inject_hud: bool = True,
 ) -> list[SFTExample]:
-    """Generate verified 5-step SFT examples by playing a strong TAG teacher in the Gym."""
-    opp_list = opponents or ["calling_station", "nit", "maniac", "tag"]
+    """Generate verified 5-step SFT examples across 50-200BB stacks with HUD context."""
+    from pocket_r1.agents.gto_bot import GTOMDFBot
+
+    opp_list = opponents or ["calling_station", "nit", "maniac", "tag", "gto_mdf"]
     rng = make_rng(base_seed)
-    teacher = create_bot("tag", seed=base_seed + 1, equity_samples=equity_samples)
+    tag_teacher = create_bot("tag", seed=base_seed + 1, equity_samples=equity_samples)
+    gto_teacher = GTOMDFBot(seed=base_seed + 2, equity_samples=equity_samples)
     opp_bots = {
-        name: create_bot(name, seed=base_seed + 100 + idx, equity_samples=40)
+        name: (
+            GTOMDFBot(seed=base_seed + 100 + idx, equity_samples=40)
+            if name == "gto_mdf"
+            else create_bot(name, seed=base_seed + 100 + idx, equity_samples=40)
+        )
         for idx, name in enumerate(opp_list)
     }
+    stack_choices = [50.0, 100.0, 150.0, 200.0] if multi_stack else [100.0]
 
     examples: list[SFTExample] = []
     hand_counter = 0
@@ -257,23 +288,38 @@ def synthesize_gym_dataset(
     while len(examples) < target_examples:
         opp_name = opp_list[hand_counter % len(opp_list)]
         opp_bot = opp_bots[opp_name]
+        teacher = gto_teacher if (hand_counter % 2 == 0) else tag_teacher
         hand_seed = base_seed + hand_counter
         hero_seat = hand_counter % 2
+        stack_bb = stack_choices[hand_counter % len(stack_choices)]
         hand_id = f"sft_{env_name}_{opp_name}_{hand_counter:06d}"
 
-        env = LeducPokerEnv() if env_name == "leduc" else HeadsUpNLHEEnv(starting_stack_bb=100.0)
+        env = LeducPokerEnv() if env_name == "leduc" else HeadsUpNLHEEnv(starting_stack_bb=stack_bb)
         obs = env.reset(seed=hand_seed, hand_id=hand_id)
         decision_idx = 0
+
+        # Prepare jittered canonical HUD stats for 80% of hands so SLM learns both with & without HUD
+        hand_hud: dict[str, float] = {}
+        if inject_hud and (hand_counter % 5 != 0):
+            base_hud = CANONICAL_BOT_HUDS.get(opp_name, CANONICAL_BOT_HUDS["tag"])
+            hand_hud = {
+                "vpip": round(min(0.98, max(0.05, base_hud["vpip"] + rng.uniform(-0.06, 0.06))), 3),
+                "pfr": round(min(0.95, max(0.03, base_hud["pfr"] + rng.uniform(-0.05, 0.05))), 3),
+                "af": round(min(6.0, max(0.2, base_hud["af"] + rng.uniform(-0.3, 0.3))), 2),
+                "fold_to_bet": round(min(0.90, max(0.05, base_hud["fold_to_bet"] + rng.uniform(-0.06, 0.06))), 3),
+            }
 
         while not env.is_terminal and len(examples) < target_examples:
             assert obs is not None
             seat = obs.seat
             if seat == hero_seat:
+                if hand_hud:
+                    obs.villain_stats = dict(hand_hud)
                 act = teacher.act(obs).action
                 cot_res = synthesize_verified_cot(
                     obs=obs,
                     action=act,
-                    opponent_type=opp_name,
+                    opponent_type="gto_solver" if opp_name == "gto_mdf" else opp_name,
                     rng=rng,
                     equity_samples=equity_samples,
                 )

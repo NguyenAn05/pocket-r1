@@ -23,6 +23,7 @@ from tqdm import tqdm
 from pocket_r1.agents.base import BaseAgent
 from pocket_r1.env.action_abstraction import DiscreteAction
 from pocket_r1.env.base import ActionHistoryEntry, Observation
+from pocket_r1.eval.hud_tracker import OpponentHUDTracker
 from pocket_r1.eval.metrics import EvaluationSummary, compute_eval_summary
 from pocket_r1.prompts.state_formatter import format_observation
 from pocket_r1.utils.logging import ParsedOutputSchema, TrajectoryLogger, TrajectoryRecord
@@ -284,6 +285,7 @@ def run_slumbot_match(
     output_dir: str | Path = "reports/slumbot_match",
     experiment_name: str = "slumbot_eval",
     show_progress: bool = True,
+    enable_hud: bool = True,
 ) -> tuple[EvaluationSummary, dict[str, Any]]:
     """Play `num_hands` live HU-NLHE hands against Slumbot and compute full metrics."""
     out_dir = Path(output_dir)
@@ -294,6 +296,7 @@ def run_slumbot_match(
     logger = TrajectoryLogger(traj_path)
 
     client = SlumbotClient()
+    hud = OpponentHUDTracker() if enable_hud else None
     hand_bbs: list[float] = []
     all_records: list[TrajectoryRecord] = []
     last_session_total: int = 0
@@ -311,6 +314,8 @@ def run_slumbot_match(
         while "winnings" not in data:
             parsed_state = parse_slumbot_action(str(data.get("action", "")), int(data["client_pos"]))
             obs = slumbot_state_to_observation(hand_id, h_idx, data, parsed_state)
+            if hud is not None:
+                obs.villain_stats = hud.to_stats_dict(min_hands=5)
             res = hero.act(obs)
             incr = discrete_action_to_slumbot_incr(res.action, parsed_state)
 
@@ -359,6 +364,23 @@ def run_slumbot_match(
         winnings_bb = winnings_chips / BIG_BLIND
         last_session_total = int(data.get("session_total", last_session_total + winnings_chips))
         hand_bbs.append(winnings_bb)
+
+        # Update live Opponent HUD from final action string of this hand
+        if hud is not None:
+            final_state = parse_slumbot_action(str(data.get("action", "")), int(data["client_pos"]))
+            villain_pos = "BB" if int(data["client_pos"]) == 1 else "BTN"
+            hud.start_hand()
+            prev_bet = False
+            prev_street = "PREFLOP"
+            for entry in final_state.action_history_entries:
+                if entry.street != prev_street:
+                    prev_bet = False
+                    prev_street = entry.street
+                if entry.position == villain_pos:
+                    hud.record_villain_action(entry.street, entry.action, facing_bet=prev_bet or entry.street == "PREFLOP")
+                if entry.action in {DiscreteAction.BET_33, DiscreteAction.BET_75, DiscreteAction.BET_150, DiscreteAction.ALL_IN}:
+                    prev_bet = True
+            hud.end_hand()
 
         for rec in hand_records:
             rec.hand_outcome_bb = winnings_bb

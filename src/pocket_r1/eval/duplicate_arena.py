@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
@@ -12,6 +13,7 @@ from tqdm import tqdm
 
 from pocket_r1.agents.base import BaseAgent
 from pocket_r1.env.nlhe_env import STANDARD_DECK, HeadsUpNLHEEnv
+from pocket_r1.eval.hud_tracker import OpponentHUDTracker
 from pocket_r1.eval.metrics import EvaluationSummary, compute_eval_summary
 from pocket_r1.prompts.state_formatter import format_observation
 from pocket_r1.utils.logging import ParsedOutputSchema, TrajectoryLogger, TrajectoryRecord
@@ -79,11 +81,13 @@ class DuplicateArena:
         compute_ev: bool = False,
         ev_rollouts: int = 24,
         trajectory_logger: TrajectoryLogger | None = None,
+        enable_hud: bool = False,
     ) -> None:
         self.starting_stack_bb = starting_stack_bb
         self.compute_ev = compute_ev
         self.ev_calc = EVCalculator(default_rollouts=ev_rollouts) if compute_ev else None
         self.trajectory_logger = trajectory_logger
+        self.enable_hud = enable_hud
 
     def _play_single_hand(
         self,
@@ -92,6 +96,8 @@ class DuplicateArena:
         hero_seat: int,
         spec: DuplicateHandSpec,
         hand_suffix: str,
+        hud_tracker: OpponentHUDTracker | None = None,
+        hud_lock: threading.Lock | None = None,
     ) -> tuple[float, list[TrajectoryRecord]]:
         env = HeadsUpNLHEEnv(starting_stack_bb=self.starting_stack_bb)
         hand_id = f"{spec.pair_id}_{hand_suffix}"
@@ -99,11 +105,18 @@ class DuplicateArena:
 
         hand_records: list[TrajectoryRecord] = []
         decision_idx = 0
+        villain_actions_this_hand: list[tuple[str, Any, bool]] = []
 
         while not env.is_terminal:
             assert obs is not None
             seat = obs.seat
             if seat == hero_seat:
+                if hud_tracker is not None:
+                    if hud_lock is not None:
+                        with hud_lock:
+                            obs.villain_stats = hud_tracker.to_stats_dict(min_hands=5)
+                    else:
+                        obs.villain_stats = hud_tracker.to_stats_dict(min_hands=5)
                 res = hero.act(obs)
                 ev_bb: float | None = None
                 if self.ev_calc is not None:
@@ -156,8 +169,23 @@ class DuplicateArena:
                 action = res.action
             else:
                 action = opponent.act(obs).action
+                if hud_tracker is not None:
+                    villain_actions_this_hand.append((obs.street, action, obs.to_call_bb > 0.0))
 
             obs, _, _, _ = env.step(action)
+
+        if hud_tracker is not None:
+            def _commit_hud() -> None:
+                hud_tracker.start_hand()
+                for st, act, facing in villain_actions_this_hand:
+                    hud_tracker.record_villain_action(st, act, facing)
+                hud_tracker.end_hand()
+
+            if hud_lock is not None:
+                with hud_lock:
+                    _commit_hud()
+            else:
+                _commit_hud()
 
         payoff_bb = env.payoffs_bb[hero_seat]
         for rec in hand_records:
@@ -178,13 +206,20 @@ class DuplicateArena:
         opponent_factory: Callable[[int], BaseAgent] | None = None,
     ) -> tuple[EvaluationSummary, list[float], list[TrajectoryRecord]]:
         """Evaluate hero vs opponent on duplicate pairs (supports concurrent vLLM batching)."""
+        hud_tracker = OpponentHUDTracker() if self.enable_hud else None
+        hud_lock = threading.Lock() if self.enable_hud else None
+
         if max_workers <= 1:
             pair_mean_bbs: list[float] = []
             all_records: list[TrajectoryRecord] = []
             iterator = tqdm(specs, desc=f"vs {opponent.name}", disable=not show_progress)
             for spec in iterator:
-                p_a, rec_a = self._play_single_hand(hero, opponent, 0, spec, "seat0")
-                p_b, rec_b = self._play_single_hand(hero, opponent, 1, spec, "seat1")
+                p_a, rec_a = self._play_single_hand(
+                    hero, opponent, 0, spec, "seat0", hud_tracker=hud_tracker
+                )
+                p_b, rec_b = self._play_single_hand(
+                    hero, opponent, 1, spec, "seat1", hud_tracker=hud_tracker
+                )
                 pair_mean_bbs.append((p_a + p_b) / 2.0)
                 all_records.extend(rec_a)
                 all_records.extend(rec_b)
@@ -198,8 +233,12 @@ class DuplicateArena:
         def _run_pair(idx_spec: tuple[int, DuplicateHandSpec]) -> tuple[int, float, list[TrajectoryRecord]]:
             idx, spec = idx_spec
             opp_inst = opponent_factory(spec.seed) if opponent_factory is not None else opponent
-            p_a, rec_a = self._play_single_hand(hero, opp_inst, 0, spec, "seat0")
-            p_b, rec_b = self._play_single_hand(hero, opp_inst, 1, spec, "seat1")
+            p_a, rec_a = self._play_single_hand(
+                hero, opp_inst, 0, spec, "seat0", hud_tracker=hud_tracker, hud_lock=hud_lock
+            )
+            p_b, rec_b = self._play_single_hand(
+                hero, opp_inst, 1, spec, "seat1", hud_tracker=hud_tracker, hud_lock=hud_lock
+            )
             return idx, (p_a + p_b) / 2.0, rec_a + rec_b
 
         results: dict[int, tuple[float, list[TrajectoryRecord]]] = {}

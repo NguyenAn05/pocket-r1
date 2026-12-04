@@ -30,6 +30,7 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=None, help="Concurrent worker threads")
     parser.add_argument("--no-ev", action="store_true", help="Skip Monte Carlo EV calculation")
     parser.add_argument("--repetition-penalty", type=float, default=None, help="vLLM repetition_penalty (e.g. 1.15)")
+    parser.add_argument("--enable-hud", action="store_true", help="Inject live Opponent HUD stats into Observation")
     parser.add_argument("--output-dir", type=str, default=None)
     parser.add_argument("--experiment-name", type=str, default=None)
     args = parser.parse_args()
@@ -71,6 +72,7 @@ def main() -> None:
         compute_ev=(not args.no_ev) and cfg.get("compute_ev", True),
         ev_rollouts=cfg.get("ev_rollouts", 24),
         trajectory_logger=TrajectoryLogger(traj_path),
+        enable_hud=args.enable_hud or bool(cfg.get("enable_hud", False)),
     )
 
     per_opp: dict[str, EvaluationSummary] = {}
